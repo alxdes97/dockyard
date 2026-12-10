@@ -6,7 +6,18 @@ is shown in Dockyard's content area when you click its icon in the sidebar.
 
 Windows 10 and 11 only. Python 3.11+.
 
-## Setup
+## Quick start
+
+Double-click `run.bat`. The first run creates `.venv` and installs the requirements (again
+whenever `requirements.txt` changes), then Dockyard starts without a console window.
+
+```bat
+run.bat              :: start without a console
+run.bat --console    :: keep the console open and show the log
+run.bat --debug      :: verbose logging (combine with --console to watch it)
+```
+
+## Manual setup
 
 ```powershell
 cd Dockyard
