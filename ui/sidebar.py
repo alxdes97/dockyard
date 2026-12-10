@@ -4,38 +4,93 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PySide6.QtCore import QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QFrame, QMenu, QToolButton, QVBoxLayout, QWidget, QScrollArea
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter
+from PySide6.QtWidgets import QFrame, QMenu, QScrollArea, QToolButton, QVBoxLayout, QWidget
 
 from core.workspace import SavedApp, Workspace
-from ui import icons
+from ui import icons, theme
 
-WORKSPACE_BAR_WIDTH = 56
-APP_BAR_WIDTH = 60
+WORKSPACE_BAR_WIDTH = 60
+APP_BAR_WIDTH = 64
+TILE = 44
 
-STYLE = """
-QFrame#WorkspaceBar { background: #16181d; border-right: 1px solid #0d0e11; }
-QFrame#AppBar { background: #1e2127; border-right: 1px solid #111317; }
-QToolButton { border: none; border-radius: 10px; padding: 4px; background: transparent; }
-QToolButton:hover { background: #2c313a; }
-QToolButton:checked { background: #353b45; }
-QToolButton#WorkspaceButton:checked { background: transparent; border: 2px solid #e6e6e6; }
-QScrollArea { background: transparent; border: none; }
-QScrollArea > QWidget > QWidget { background: transparent; }
+STYLE = f"""
+QFrame#WorkspaceBar {{ background: {theme.BG_RAIL}; }}
+QFrame#AppBar {{ background: {theme.BG_SIDEBAR}; border-right: 1px solid {theme.BG_RAIL}; }}
+QFrame#BarSeparator {{ background: {theme.BORDER}; border: none; }}
+QScrollArea {{ background: transparent; border: none; }}
+QScrollArea > QWidget > QWidget {{ background: transparent; }}
 """
 
 
-def _button(tooltip: str, icon: QIcon, size: int, icon_size: int, name: str = "") -> QToolButton:
-    btn = QToolButton()
-    btn.setIcon(icon)
-    btn.setIconSize(QSize(icon_size, icon_size))
-    btn.setFixedSize(size, size)
-    btn.setToolTip(tooltip)
-    btn.setCursor(Qt.CursorShape.PointingHandCursor)
-    if name:
-        btn.setObjectName(name)
-    return btn
+class SideButton(QToolButton):
+    """Square sidebar button with a hover tile and a selection pill on the bar's left edge.
+
+    ``kind`` is "app" (accent pill, tile background when selected), "workspace" (white pill,
+    the icon is the tile and is dimmed when not selected) or "action" (hover tile only).
+    """
+
+    def __init__(self, kind: str, icon: QIcon, icon_size: int, tooltip: str, width: int) -> None:
+        super().__init__()
+        self.kind = kind
+        self.setIcon(icon)
+        self.setIconSize(QSize(icon_size, icon_size))
+        self.setFixedSize(width, TILE + 6)
+        self.setToolTip(tooltip)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt override
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        hover = self.underMouse()
+        checked = self.isChecked()
+        pressed = self.isDown()
+        tile = QRectF((self.width() - TILE) / 2, (self.height() - TILE) / 2, TILE, TILE)
+
+        if self.kind != "workspace" and (checked or hover):
+            color = QColor(theme.BG_SURFACE if checked else theme.BG_HOVER)
+            if hover and checked:
+                color = QColor(theme.BG_HOVER)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(color)
+            painter.drawRoundedRect(tile, 12, 12)
+
+        if self.kind != "action" and (checked or hover):
+            height = 30 if checked else 14
+            pill = QRectF(-3, (self.height() - height) / 2, 6, height)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(theme.ACCENT if self.kind == "app" else "#ffffff"))
+            painter.drawRoundedRect(pill, 3, 3)
+
+        size = self.iconSize()
+        if pressed:
+            size = size * 0.92
+        dpr = self.devicePixelRatioF()
+        pixmap = self.icon().pixmap(size, dpr)
+        if self.kind == "workspace" and not checked and not hover:
+            painter.setOpacity(0.55)
+        x = (self.width() - size.width()) / 2
+        y = (self.height() - size.height()) / 2
+        painter.drawPixmap(QRectF(x, y, size.width(), size.height()), pixmap, QRectF(pixmap.rect()))
+        painter.end()
+
+
+def _separator(width: int) -> QFrame:
+    line = QFrame()
+    line.setObjectName("BarSeparator")
+    line.setFixedSize(width, 1)
+    return line
 
 
 class WorkspaceBar(QFrame):
@@ -53,32 +108,38 @@ class WorkspaceBar(QFrame):
         self.setFixedWidth(WORKSPACE_BAR_WIDTH)
         self.setStyleSheet(STYLE)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 10, 6, 10)
-        layout.setSpacing(8)
+        layout.setContentsMargins(0, 8, 0, 8)
+        layout.setSpacing(2)
         self._list = QVBoxLayout()
-        self._list.setSpacing(8)
+        self._list.setSpacing(2)
         layout.addLayout(self._list)
-        self._add = _button("Add workspace", icons.plain_icon("+"), 44, 28)
+        layout.addSpacing(4)
+        layout.addWidget(_separator(28), 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addSpacing(4)
+        self._add = SideButton("action", icons.glyph_icon(theme.GLYPH_ADD), 18, "Add workspace", WORKSPACE_BAR_WIDTH)
         self._add.clicked.connect(self.add_requested)
-        layout.addWidget(self._add, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self._add)
         layout.addStretch(1)
-        self._buttons: dict[str, QToolButton] = {}
+        self._buttons: dict[str, SideButton] = {}
 
     def set_workspaces(self, workspaces: list[Workspace], current_id: Optional[str]) -> None:
         """Rebuild the buttons."""
         while self._list.count():
             item = self._list.takeAt(0)
             if item.widget():
+                item.widget().hide()
                 item.widget().deleteLater()
         self._buttons.clear()
         for ws in workspaces:
-            btn = _button(ws.name, icons.workspace_icon(ws.name, ws.color), 44, 36, "WorkspaceButton")
+            count = len(ws.apps)
+            tip = f"{ws.name}\n{count} app{'s' if count != 1 else ''}"
+            btn = SideButton("workspace", icons.workspace_icon(ws.name, ws.color), TILE - 4, tip, WORKSPACE_BAR_WIDTH)
             btn.setCheckable(True)
             btn.setChecked(ws.id == current_id)
             btn.clicked.connect(lambda _=False, i=ws.id: self.workspace_selected.emit(i))
             btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             btn.customContextMenuRequested.connect(lambda pos, i=ws.id, b=btn: self._menu(i, b.mapToGlobal(pos)))
-            self._list.addWidget(btn, 0, Qt.AlignmentFlag.AlignHCenter)
+            self._list.addWidget(btn)
             self._buttons[ws.id] = btn
 
     def set_current(self, ws_id: str) -> None:
@@ -114,28 +175,32 @@ class AppSidebar(QFrame):
         self.setFixedWidth(APP_BAR_WIDTH)
         self.setStyleSheet(STYLE)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 10, 0, 10)
-        outer.setSpacing(6)
+        outer.setContentsMargins(0, 8, 0, 8)
+        outer.setSpacing(2)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         holder = QWidget()
         self._list = QVBoxLayout(holder)
-        self._list.setContentsMargins(6, 0, 6, 0)
-        self._list.setSpacing(6)
+        self._list.setContentsMargins(0, 0, 0, 0)
+        self._list.setSpacing(2)
         self._list.addStretch(1)
         scroll.setWidget(holder)
         outer.addWidget(scroll, 1)
 
-        self._add = _button("Add a window (+)", icons.plain_icon("+"), 48, 30)
+        self._add = SideButton("action", icons.glyph_icon(theme.GLYPH_ADD), 20, "Add a window", APP_BAR_WIDTH)
         self._add.clicked.connect(self.add_requested)
-        self._settings = _button("Settings", icons.plain_icon("⚙"), 48, 28)
+        self._settings = SideButton("action", icons.glyph_icon(theme.GLYPH_SETTINGS), 20, "Settings", APP_BAR_WIDTH)
         self._settings.clicked.connect(self.settings_requested)
-        outer.addWidget(self._add, 0, Qt.AlignmentFlag.AlignHCenter)
-        outer.addWidget(self._settings, 0, Qt.AlignmentFlag.AlignHCenter)
+        outer.addSpacing(4)
+        outer.addWidget(_separator(28), 0, Qt.AlignmentFlag.AlignHCenter)
+        outer.addSpacing(4)
+        outer.addWidget(self._add)
+        outer.addWidget(self._settings)
 
-        self._buttons: dict[str, QToolButton] = {}
+        self._buttons: dict[str, SideButton] = {}
         self._apps: dict[str, SavedApp] = {}
         self._other_workspaces: list[Workspace] = []
 
@@ -151,18 +216,19 @@ class AppSidebar(QFrame):
         """Rebuild the icon list for a workspace."""
         for btn in self._buttons.values():
             self._list.removeWidget(btn)
+            btn.hide()
             btn.deleteLater()
         self._buttons.clear()
         self._apps = {a.id: a for a in apps}
         self._other_workspaces = other_workspaces
         for index, app in enumerate(apps):
-            btn = _button("", icons.app_icon(images.get(app.id), app.id in attached), 48, 32)
+            btn = SideButton("app", icons.app_icon(images.get(app.id), app.id in attached), 30, "", APP_BAR_WIDTH)
             btn.setCheckable(True)
             btn.setChecked(app.id == active)
             btn.clicked.connect(lambda _=False, i=app.id: self.app_clicked.emit(i))
             btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             btn.customContextMenuRequested.connect(lambda pos, i=app.id, b=btn: self._menu(i, b.mapToGlobal(pos)))
-            self._list.insertWidget(index, btn, 0, Qt.AlignmentFlag.AlignHCenter)
+            self._list.insertWidget(index, btn)
             self._buttons[app.id] = btn
             self.update_app(app, app.id in attached, titles.get(app.id, ""), images.get(app.id))
 
@@ -173,13 +239,13 @@ class AppSidebar(QFrame):
             return
         if image is not None:
             btn.setIcon(icons.app_icon(image, attached))
-        tip = app.display_name
-        if title and title != tip:
-            tip += f"\n{title}"
+        tip = f"<b>{_html(app.display_name)}</b>"
+        if title and title != app.display_name:
+            tip += f"<br>{_html(title)}"
         if not attached:
-            tip += "\n(not attached – click to find or start it)"
+            tip += f"<br><span style='color:{theme.TEXT_MUTED}'>Not attached – click to find or start it</span>"
         if app.embed:
-            tip += "\n[embed mode]"
+            tip += f"<br><span style='color:{theme.WARNING}'>Embed mode</span>"
         btn.setToolTip(tip)
 
     def set_active(self, app_id: Optional[str]) -> None:
@@ -205,3 +271,7 @@ class AppSidebar(QFrame):
         menu.addSeparator()
         menu.addAction("Remove (release window)", lambda: self.remove_requested.emit(app_id))
         menu.exec(pos)
+
+
+def _html(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

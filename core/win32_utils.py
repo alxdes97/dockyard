@@ -102,6 +102,9 @@ ERROR_INVALID_WINDOW_HANDLE = 1400
 
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
 DWMWA_CLOAKED = 14
+DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19
+DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+DWMWA_CAPTION_COLOR = 35
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 TOKEN_QUERY = 0x0008
@@ -327,6 +330,7 @@ _ShellExecuteW = _proto(
 )
 
 _DwmGetWindowAttribute = _proto(dwmapi, "DwmGetWindowAttribute", HRESULT, HWND, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD)
+_DwmSetWindowAttribute = _proto(dwmapi, "DwmSetWindowAttribute", HRESULT, HWND, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD)
 _DwmRegisterThumbnail = _proto(dwmapi, "DwmRegisterThumbnail", HRESULT, HWND, HWND, ctypes.POINTER(wintypes.HANDLE))
 _DwmUnregisterThumbnail = _proto(dwmapi, "DwmUnregisterThumbnail", HRESULT, wintypes.HANDLE)
 _DwmUpdateThumbnailProperties = _proto(
@@ -430,6 +434,13 @@ def allow_mixed_dpi_hosting() -> None:
         _warn("SetThreadDpiHostingBehavior")
     else:
         log.debug("DPI hosting behavior set to mixed")
+
+
+def set_app_user_model_id(app_id: str) -> None:
+    """Give the process its own taskbar identity (otherwise it is grouped under python.exe)."""
+    hr = shell32.SetCurrentProcessExplicitAppUserModelID(ctypes.c_wchar_p(app_id))
+    if hr != 0:
+        log.warning("SetCurrentProcessExplicitAppUserModelID failed: hr=%#x", hr & 0xFFFFFFFF)
 
 
 def get_window_dpi(hwnd: int) -> int:
@@ -680,6 +691,26 @@ def get_extended_frame_bounds(hwnd: int) -> Optional[tuple[int, int, int, int]]:
         log.debug("DwmGetWindowAttribute(EXTENDED_FRAME_BOUNDS) hr=%#x for %#x", hr & 0xFFFFFFFF, hwnd)
         return None
     return rect.as_tuple()
+
+
+def set_dark_title_bar(hwnd: int, caption_rgb: Optional[tuple[int, int, int]] = None) -> bool:
+    """Ask DWM for a dark title bar (Windows 10 20H1+); optionally tint it (Windows 11 only).
+
+    Returns False if this Windows version does not support it; that is not an error.
+    """
+    on = wintypes.BOOL(1)
+    ok = False
+    for attribute in (DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD):
+        if _DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(on), ctypes.sizeof(on)) == 0:
+            ok = True
+            break
+    if caption_rgb is not None:
+        r, g, b = caption_rgb
+        color = wintypes.DWORD(r | (g << 8) | (b << 16))  # COLORREF is 0x00BBGGRR
+        _DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ctypes.byref(color), ctypes.sizeof(color))
+    if not ok:
+        log.debug("Dark title bar is not supported for %#x", hwnd)
+    return ok
 
 
 def get_frame_margins(hwnd: int) -> tuple[int, int, int, int]:

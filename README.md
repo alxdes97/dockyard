@@ -136,6 +136,7 @@ them in a **connected** desktop session and don't touch the mouse/keyboard while
 .venv\Scripts\python tests\test_step3_ui.py        # the real main window: picker, sidebar, workspaces, re-attach
 .venv\Scripts\python tests\test_step4_crash.py     # main.py: hard kill + unhandled exception restore
 .venv\Scripts\python tests\test_close_inside.py    # close button inside Dockyard: destroy / minimize / hide on close
+.venv\Scripts\python tests\render_ui.py [name]     # render the UI with sample data to .testdata\shots\ (nothing on screen)
 ```
 
 ## Code layout

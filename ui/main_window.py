@@ -10,17 +10,20 @@ import time
 from ctypes import wintypes
 from typing import Optional
 
-from PySide6.QtCore import QByteArray, QEvent, QObject, Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtCore import QByteArray, QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QColorDialog,
     QDialog,
     QHBoxLayout,
     QInputDialog,
+    QLabel,
     QMainWindow,
     QMessageBox,
+    QPushButton,
     QStatusBar,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -35,7 +38,7 @@ from core.window_manager import (
     find_reattach_candidates,
 )
 from core.workspace import ConfigStore, SavedApp, Workspace, new_id
-from ui import icons
+from ui import icons, theme
 from ui.settings_dialog import SettingsDialog
 from ui.sidebar import AppSidebar, WorkspaceBar
 from ui.window_picker import WindowPicker
@@ -54,30 +57,71 @@ LAUNCH_TIMEOUT_S = 30
 
 
 class ContentArea(QWidget):
-    """Native child window that managed windows cover (overlay) or live in (embed)."""
+    """Native child window that managed windows cover (overlay) or live in (embed).
+
+    While no window covers it, it shows an empty state: glyph, heading, explanation and
+    an optional action button.
+    """
+
+    action_clicked = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
         self.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors)
         self._message = ""
+        self._glyph = ""
 
-    def set_message(self, text: str) -> None:
-        """Text shown when no window covers the area."""
-        if text != self._message:
-            self._message = text
-            self.update()
+        self._icon = QLabel()
+        self._icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._title = QLabel()
+        self._title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._title.setStyleSheet(f"color:{theme.TEXT}; font-size:17px; font-weight:600;")
+        self._body = QLabel()
+        self._body.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._body.setWordWrap(True)
+        self._body.setMaximumWidth(440)
+        self._body.setStyleSheet(f"color:{theme.TEXT_MUTED}; font-size:13px;")
+        self._action = QPushButton()
+        theme.make_primary(self._action)
+        self._action.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._action.clicked.connect(self.action_clicked)
+
+        layout = QVBoxLayout(self)
+        layout.addStretch(1)
+        layout.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addSpacing(10)
+        layout.addWidget(self._title, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addSpacing(2)
+        body_row = QHBoxLayout()  # centred via stretches: an aligned item would not grow to its wrapped height
+        body_row.addStretch(1)
+        body_row.addWidget(self._body, 10)
+        body_row.addStretch(1)
+        layout.addLayout(body_row)
+        layout.addSpacing(14)
+        layout.addWidget(self._action, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(1)
+        self.set_state("", "")
+
+    def set_state(self, title: str, body: str, glyph: str = "", action: str = "") -> None:
+        """Empty-state content; an empty ``title`` hides it (a window covers the area)."""
+        self._message = f"{title}\n\n{body}" if title else ""
+        visible = bool(title)
+        if glyph != self._glyph:
+            self._glyph = glyph
+            self._icon.setPixmap(icons.glyph_pixmap(glyph, 56, "#4b515c") if glyph else QPixmap())
+        self._icon.setVisible(visible and bool(glyph))
+        self._title.setText(title)
+        self._title.setVisible(visible)
+        self._body.setText(body)
+        self._body.setVisible(visible and bool(body))
+        self._action.setText(action)
+        self._action.setVisible(visible and bool(action))
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt override
-        """Draw the placeholder."""
+        """Background behind the empty state."""
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#282c34"))
-        painter.setPen(QColor("#8b929e"))
-        painter.drawText(
-            self.rect().adjusted(40, 40, -40, -40),
-            Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
-            self._message,
-        )
+        painter.fillRect(self.rect(), QColor(theme.BG_CONTENT))
 
 
 class MainWindow(QMainWindow):
@@ -91,10 +135,11 @@ class MainWindow(QMainWindow):
             self, session_saver=self._save_session, clip_oversized=config.settings.clip_oversized, parent=self
         )
         self._images: dict[str, QImage] = {}
-        self._note: Optional[str] = None
+        self._note: Optional[tuple[str, str]] = None  # (heading, explanation) shown instead of the default empty state
         self._closing = False
         self._launch_deadlines: dict[str, float] = {}
         self._launch_check_running = False
+        self._elevated = w.is_current_process_elevated()
 
         self.setWindowTitle(app_paths.APP_NAME)
         self.setMinimumSize(640, 420)
@@ -113,7 +158,12 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.sidebar)
         layout.addWidget(self.content, 1)
         self.setCentralWidget(central)
-        self.setStatusBar(QStatusBar())
+        status = QStatusBar()
+        status.setSizeGripEnabled(False)
+        self._summary = QLabel()
+        status.addPermanentWidget(self._summary)
+        self.setStatusBar(status)
+        self.content.action_clicked.connect(self.add_window)
 
         self.winId()  # native handles must exist before the manager uses them
         self.content.winId()
@@ -244,15 +294,30 @@ class MainWindow(QMainWindow):
             self.sidebar.update_app(app, mw is not None, mw.title if mw else app.last_title, self._images.get(app_id))
 
     def _update_message(self) -> None:
+        apps = self.current_ws.apps
         if self._note:
-            text = self._note
-        elif not self.current_ws.apps:
-            text = "This workspace is empty.\n\nClick + in the sidebar to add a running window."
+            self.content.set_state(*self._note, glyph=theme.GLYPH_HIDDEN)
+        elif not apps:
+            self.content.set_state(
+                f"{self.current_ws.name} is empty",
+                "Add a running app and its window will live here instead of on the taskbar.",
+                glyph=theme.GLYPH_APPS, action="Add a window",
+            )
         elif self.manager.active_id is None:
-            text = "Select an app in the sidebar."
+            if any(self.manager.is_attached(a.id) for a in apps):
+                body = "Click an icon in the sidebar to show its window here."
+            else:
+                body = "None of these apps are attached yet. Click an icon to find its window or start the app."
+            self.content.set_state("Pick an app", body, glyph=theme.GLYPH_WINDOW)
         else:
-            text = ""
-        self.content.set_message(text)
+            self.content.set_state("", "")
+        attached = sum(1 for a in apps if self.manager.is_attached(a.id))
+        summary = f"{self.current_ws.name}  ·  {len(apps)} app{'s' if len(apps) != 1 else ''}"
+        if apps and attached < len(apps):
+            summary += f"  ·  {len(apps) - attached} not attached"
+        if self._elevated:
+            summary += "  ·  Administrator"
+        self._summary.setText(summary)
 
     def _update_title(self) -> None:
         parts = [app_paths.APP_NAME, self.current_ws.name]
@@ -643,7 +708,10 @@ class MainWindow(QMainWindow):
     def _on_hidden_by_app(self, app_id: str) -> None:
         _, app = self.config.find_app(app_id)
         name = app.display_name if app else "The app"
-        self._note = f"“{name}” hid its window (for example it went to the system tray).\n\nClick its icon to show it again."
+        self._note = (
+            f"{name} is hidden",
+            "It hid its own window, for example by going to the system tray. Click its icon to show it again.",
+        )
         self.sidebar.set_active(None)
         self._update_message()
 

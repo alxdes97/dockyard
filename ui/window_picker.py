@@ -6,8 +6,8 @@ import logging
 import os
 from typing import Iterable, Optional
 
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtCore import QModelIndex, QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -19,17 +19,94 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QVBoxLayout,
     QWidget,
 )
 
 from core import win32_utils as w
-from ui import icons
+from ui import icons, theme
 from ui.workers import run_async
 
 log = logging.getLogger(__name__)
 
 ROLE_INDEX = Qt.ItemDataRole.UserRole + 1
+ROLE_SUBTITLE = Qt.ItemDataRole.UserRole + 2
+ROLE_TAG = Qt.ItemDataRole.UserRole + 3
+ROW_HEIGHT = 52
+
+
+def _html(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+class WindowRowDelegate(QStyledItemDelegate):
+    """Two-line rows: icon, title, process name and an optional tag (e.g. "Administrator")."""
+
+    def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:  # noqa: N802 - Qt override
+        if index.data(ROLE_INDEX) is None:
+            return QSize(option.rect.width(), 40)
+        return QSize(option.rect.width(), ROW_HEIGHT)
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = option.rect.adjusted(2, 1, -2, -1)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        if selected or hover:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#2f4a7a" if selected else theme.BG_SURFACE))
+            painter.drawRoundedRect(rect, 6, 6)
+
+        if index.data(ROLE_INDEX) is None:  # "Loading…" / "No windows" rows
+            painter.setPen(QColor(theme.TEXT_MUTED))
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, index.data(Qt.ItemDataRole.DisplayRole) or "")
+            painter.restore()
+            return
+
+        dimmed = index.data(ROLE_TAG) == "Administrator"
+        icon = index.data(Qt.ItemDataRole.DecorationRole)
+        icon_rect = QRect(rect.left() + 10, rect.top() + (rect.height() - 32) // 2, 32, 32)
+        if isinstance(icon, QPixmap) and not icon.isNull():
+            painter.drawPixmap(icon_rect, icon)
+
+        text_left = icon_rect.right() + 12
+        tag = index.data(ROLE_TAG) or ""
+        tag_width = 0
+        if tag:
+            font = QFont(option.font)
+            font.setPointSizeF(max(option.font.pointSizeF() - 1, 7))
+            painter.setFont(font)
+            tag_width = painter.fontMetrics().horizontalAdvance(tag) + 14
+            tag_rect = QRect(rect.right() - tag_width - 8, rect.top() + (rect.height() - 20) // 2, tag_width, 20)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#4a3a1f"))
+            painter.drawRoundedRect(tag_rect, 10, 10)
+            painter.setPen(QColor(theme.WARNING))
+            painter.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, tag)
+            tag_width += 12
+        text_width = rect.right() - text_left - tag_width - 8
+
+        title_font = QFont(option.font)
+        title_font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(title_font)
+        painter.setPen(QColor(theme.TEXT_MUTED if dimmed else theme.TEXT))
+        metrics = painter.fontMetrics()
+        title = metrics.elidedText(index.data(Qt.ItemDataRole.DisplayRole) or "", Qt.TextElideMode.ElideRight, text_width)
+        painter.drawText(QRect(text_left, rect.top() + 7, text_width, metrics.height()), Qt.AlignmentFlag.AlignLeft, title)
+
+        painter.setFont(option.font)
+        painter.setPen(QColor(theme.TEXT_MUTED))
+        metrics = painter.fontMetrics()
+        subtitle = metrics.elidedText(index.data(ROLE_SUBTITLE) or "", Qt.TextElideMode.ElideMiddle, text_width)
+        painter.drawText(
+            QRect(text_left, rect.bottom() - metrics.height() - 6, text_width, metrics.height()),
+            Qt.AlignmentFlag.AlignLeft, subtitle,
+        )
+        painter.restore()
 
 
 def enumerate_windows(exclude_hwnds: Iterable[int], exe_filter: str = "") -> list[tuple[w.WindowInfo, Optional[QImage]]]:
@@ -53,17 +130,28 @@ class WindowPicker(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.resize(900, 520)
+        self.resize(940, 560)
         self._exclude = set(exclude_hwnds)
         self._exe_filter = exe_filter
         self._entries: list[tuple[w.WindowInfo, Optional[QImage]]] = []
         self._thumb = 0
         self._self_elevated = w.is_current_process_elevated()
 
+        heading = QLabel(title)
+        heading.setStyleSheet("font-size:16px; font-weight:600;")
+        hint = QLabel(
+            "Pick a running window. It leaves the taskbar and is shown inside Dockyard; "
+            "removing it or closing Dockyard gives it back."
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet(f"color:{theme.TEXT_MUTED};")
+
         self._search = QLineEdit()
-        self._search.setPlaceholderText("Filter by title or process…")
+        self._search.setPlaceholderText("Search by title or process…")
+        self._search.setClearButtonEnabled(True)
         self._search.textChanged.connect(self._apply_filter)
         refresh = QPushButton("Refresh")
+        refresh.setToolTip("List the open windows again")
         refresh.clicked.connect(self.refresh)
         top = QHBoxLayout()
         top.addWidget(self._search, 1)
@@ -71,45 +159,76 @@ class WindowPicker(QDialog):
 
         self._list = QListWidget()
         self._list.setIconSize(QSize(32, 32))
-        self._list.setAlternatingRowColors(True)
+        self._list.setItemDelegate(WindowRowDelegate(self._list))
+        self._list.setMouseTracking(True)
+        self._list.setUniformItemSizes(False)
         self._list.currentRowChanged.connect(self._on_selection)
         self._list.itemDoubleClicked.connect(lambda _: self._accept_if_valid())
+        self._count = QLabel()
+        self._count.setStyleSheet(f"color:{theme.TEXT_MUTED};")
 
         self._preview = QFrame()
-        self._preview.setMinimumSize(360, 240)
-        self._preview.setStyleSheet("background:#1b1d22; border:1px solid #333;")
-        self._details = QLabel("Select a window")
+        self._preview.setObjectName("Preview")
+        self._preview.setMinimumSize(380, 250)
+        self._preview.setStyleSheet(
+            f"QFrame#Preview {{ background:#16181c; border:1px solid {theme.BORDER}; border-radius:8px; }}"
+        )
+        self._preview_hint = QLabel("Select a window to see a live preview", self._preview)
+        self._preview_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._preview_hint.setStyleSheet("color:#5f6570; background:transparent; border:none;")
+        preview_layout = QVBoxLayout(self._preview)
+        preview_layout.addWidget(self._preview_hint)
+        self._details = QLabel()
         self._details.setWordWrap(True)
+        self._details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._warning = QLabel()
         self._warning.setWordWrap(True)
-        self._warning.setStyleSheet("color:#e5a54a;")
-        self._embed = QCheckBox("Embed (experimental) – put the window inside Dockyard with SetParent")
-        self._embed.setToolTip("Some apps do not support being embedded and may stop redrawing or accepting input.")
+        self._warning.setStyleSheet(
+            f"color:{theme.WARNING}; background:#2e2719; border:1px solid #4a3a1f; border-radius:6px; padding:8px;"
+        )
+        self._warning.hide()
+        self._embed = QCheckBox("Embed inside Dockyard (experimental)")
+        self._embed.setToolTip(
+            "Puts the window inside Dockyard with SetParent. Some apps then stop redrawing or accepting input."
+        )
         self._embed.setVisible(show_embed_option)
 
         right = QVBoxLayout()
-        right.addWidget(QLabel("Live preview"))
+        right.setSpacing(8)
+        preview_label = QLabel("Live preview")
+        preview_label.setStyleSheet(f"color:{theme.TEXT_MUTED};")
+        right.addWidget(preview_label)
         right.addWidget(self._preview, 1)
         right.addWidget(self._details)
         right.addWidget(self._warning)
         right.addWidget(self._embed)
 
-        body = QHBoxLayout()
         left = QVBoxLayout()
+        left.setSpacing(8)
         left.addLayout(top)
         left.addWidget(self._list, 1)
+        left.addWidget(self._count)
+        body = QHBoxLayout()
+        body.setSpacing(16)
         body.addLayout(left, 3)
         body.addLayout(right, 2)
 
         self._buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        self._buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Add")
+        add = self._buttons.button(QDialogButtonBox.StandardButton.Ok)
+        add.setText("Add window")
+        theme.make_primary(add)
         self._buttons.accepted.connect(self._accept_if_valid)
         self._buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(10)
+        layout.addWidget(heading)
+        layout.addWidget(hint)
+        layout.addSpacing(4)
         layout.addLayout(body, 1)
         layout.addWidget(self._buttons)
-        self._buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+        add.setEnabled(False)
 
         self._thumb_timer = QTimer(self)
         self._thumb_timer.setInterval(500)
@@ -131,12 +250,16 @@ class WindowPicker(QDialog):
         self._list.clear()
         self._list.setEnabled(True)
         for index, (info, image) in enumerate(entries):
-            item = QListWidgetItem(f"{info.title}\n{info.display_process}")
-            item.setIcon(QPixmap.fromImage(image if image is not None else icons.generic_app_icon()))
+            item = QListWidgetItem(info.title)
+            pixmap = QPixmap.fromImage(image if image is not None else icons.generic_app_icon())
+            item.setData(Qt.ItemDataRole.DecorationRole, pixmap)
             item.setData(ROLE_INDEX, index)
-            item.setToolTip(info.exe_path)
+            item.setData(ROLE_SUBTITLE, info.display_process)
             if info.elevated and not self._self_elevated:
-                item.setForeground(Qt.GlobalColor.gray)
+                item.setData(ROLE_TAG, "Administrator")
+            elif info.is_uwp:
+                item.setData(ROLE_TAG, "Store app")
+            item.setToolTip(info.exe_path)
             self._list.addItem(item)
         if not entries:
             self._list.addItem("No windows found." if not self._exe_filter else "No matching windows are open.")
@@ -149,13 +272,23 @@ class WindowPicker(QDialog):
 
     def _apply_filter(self, text: str) -> None:
         needle = text.lower().strip()
+        shown = 0
         for row in range(self._list.count()):
             item = self._list.item(row)
             index = item.data(ROLE_INDEX)
             if index is None:
                 continue
             info = self._entries[index][0]
-            item.setHidden(bool(needle) and needle not in info.title.lower() and needle not in info.process_name.lower())
+            hidden = bool(needle) and needle not in info.title.lower() and needle not in info.process_name.lower()
+            item.setHidden(hidden)
+            shown += not hidden
+        total = len(self._entries)
+        if not total:
+            self._count.setText("")
+        elif needle:
+            self._count.setText(f"{shown} of {total} windows")
+        else:
+            self._count.setText(f"{total} window{'s' if total != 1 else ''}")
 
     def _current(self) -> Optional[tuple[w.WindowInfo, Optional[QImage]]]:
         item = self._list.currentItem()
@@ -171,19 +304,25 @@ class WindowPicker(QDialog):
         ok_button = self._buttons.button(QDialogButtonBox.StandardButton.Ok)
         if entry is None:
             ok_button.setEnabled(False)
+            self._details.setText("")
+            self._warning.hide()
+            self._preview_hint.setText("Select a window to see a live preview")
             return
         info = entry[0]
         self._details.setText(
-            f"<b>{info.title}</b><br>{info.display_process} (PID {info.pid})<br>"
-            f"<span style='color:#888'>{info.exe_path}</span>"
+            f"<b>{_html(info.title)}</b><br>{_html(info.display_process)} "
+            f"<span style='color:{theme.TEXT_MUTED}'>· PID {info.pid}</span><br>"
+            f"<span style='color:#6f7682'>{_html(info.exe_path)}</span>"
         )
         warnings = []
         blocked = bool(info.elevated) and not self._self_elevated
         if blocked:
             warnings.append("This app runs as administrator. Restart Dockyard as administrator to manage it.")
         if info.is_uwp:
-            warnings.append("Windows Store (UWP) app: it may redraw incorrectly or resist being hidden.")
+            warnings.append("Windows Store app: it may redraw incorrectly or resist being hidden.")
         self._warning.setText("\n".join(warnings))
+        self._warning.setVisible(bool(warnings))
+        self._preview_hint.setText("No preview available")
         ok_button.setEnabled(not blocked and w.is_window(info.hwnd))
         self._register_thumbnail(info.hwnd)
 
@@ -207,6 +346,7 @@ class WindowPicker(QDialog):
         except w.Win32Error:
             self._thumb = 0
             return
+        self._preview_hint.setText("")
         self._update_thumbnail()
         self._thumb_timer.start()
 

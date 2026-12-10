@@ -10,6 +10,7 @@ from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPixmap
 
 from core import app_paths
 from core import win32_utils as w
+from ui import theme
 
 log = logging.getLogger(__name__)
 
@@ -102,16 +103,44 @@ def workspace_icon(name: str, color: str, size: int = 64) -> QIcon:
     return QIcon(pixmap)
 
 
-def plain_icon(symbol: str, size: int = 64, color: str = "#c8ccd4") -> QIcon:
-    """Text glyph icon used for the + and settings buttons."""
+def app_logo() -> QIcon:
+    """Dockyard's own icon: a sidebar with app dots next to a docked window."""
+    icon = QIcon()
+    for size in (16, 24, 32, 48, 64, 128, 256):
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        s = size / 64
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.ACCENT))
+        painter.drawRoundedRect(QRectF(2 * s, 2 * s, 60 * s, 60 * s), 15 * s, 15 * s)
+        painter.setBrush(QColor(255, 255, 255, 235))
+        for i in range(3):
+            painter.drawEllipse(QRectF(11 * s, (15 + i * 13) * s, 9 * s, 9 * s))
+        painter.drawRoundedRect(QRectF(26 * s, 13 * s, 27 * s, 38 * s), 5 * s, 5 * s)
+        painter.end()
+        icon.addPixmap(pixmap)
+    return icon
+
+
+def glyph_pixmap(code: str, size: int = 64, color: str = "#c8ccd4") -> QPixmap:
+    """A Segoe Fluent/MDL2 icon glyph (or a plain symbol fallback) drawn into a square pixmap."""
+    family, text = theme.glyph(code)
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    font = QFont("Segoe UI Symbol")
-    font.setPixelSize(int(size * 0.62))
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    font = QFont(family)
+    font.setPixelSize(int(size * 0.8))
     painter.setFont(font)
     painter.setPen(QColor(color))
-    painter.drawText(QRectF(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, symbol)
+    painter.drawText(QRectF(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, text)
     painter.end()
-    return QIcon(pixmap)
+    return pixmap
+
+
+def glyph_icon(code: str, size: int = 64, color: str = "#c8ccd4") -> QIcon:
+    """Icon from :func:`glyph_pixmap`."""
+    return QIcon(glyph_pixmap(code, size, color))

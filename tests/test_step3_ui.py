@@ -145,7 +145,7 @@ def main() -> int:
     pump(300)
     check("Live DWM thumbnail registered", picker._thumb != 0)
     if calc_name == "Calculator":
-        check("UWP warning shown for Calculator", "UWP" in picker._warning.text())
+        check("UWP warning shown for Calculator", "Store app" in picker._warning.text() and picker._warning.isVisible())
     if args.pause:
         print(f"  pausing {args.pause}s (picker)", flush=True)
         pump(int(args.pause * 1000))

@@ -108,6 +108,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     awareness = w.enable_per_monitor_dpi_awareness()  # before any window exists
     w.allow_mixed_dpi_hosting()
+    w.set_app_user_model_id("Dockyard.Dockyard")  # own taskbar group and icon instead of python's
     log.info("DPI awareness: %s", awareness)
 
     sys.excepthook = _excepthook
@@ -118,12 +119,14 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     from core.window_manager import WindowManager
     from core.workspace import ConfigStore
+    from ui.icons import app_logo
     from ui.main_window import MainWindow
     from ui.theme import apply_dark_theme
 
     app = QApplication(argv)
     app.setApplicationName(app_paths.APP_NAME)
     apply_dark_theme(app)
+    app.setWindowIcon(app_logo())
 
     force_reattach = "--reattach" in argv
     if not acquire_single_instance(15.0 if force_reattach else 0.0):
